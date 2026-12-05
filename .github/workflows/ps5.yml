@@ -47,13 +47,10 @@ jobs:
               ("Gamelife", "PS5 Slim con lettore (D Chassis)", "https://www.gamelife.it/en/hwp50039-playstation-5-slim-d-chassis"),
               ("PlayStation Direct", "PS5 1TB con lettore (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-console-1-tb"),
               ("PlayStation Direct", "PS5 Digital 825GB (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-digital-edition-console-825-gb"),
-              ("PlayStation Direct", "PS5 Slim con lettore (CFI-2000)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-console-model-group-slim"),
-              ("PlayStation Direct", "PS5 Slim Digital (CFI-2000)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-digital-edition-console-model-group-slim"),
-              ("MediaWorld", "PS5 Slim Disc (E Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-disc-e-chassis-white-528652.html"),
-              ("MediaWorld", "PS5 Slim Digital (E Chassis 825GB)", "https://www.mediaworld.it/it/product/_sony-ps5-dig-e-chassis-825gb-white-528663.html"),
+              ("MediaWorld", "PS5 Slim Disc (E Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-disc-e-chassis-white-1000049741-nero-bianco-163866242.html"),
+              ("MediaWorld", "PS5 Slim Digital (E Chassis 825GB)", "https://www.mediaworld.it/it/product/_sony-playstation-5-digital-edition-nero-bianco-165421836.html"),
               ("MediaWorld", "PS5 Slim con lettore (D Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-playstation-slim-bianco-134579763.html"),
               ("Unieuro", "PS5 Slim Digital 825GB", "https://www.unieuro.it/online/Console-Playstation-5/Playstation-5-Slim-Digital-pidSON1000050120"),
-              ("Unieuro", "PS5 Slim Digital 1TB", "https://www.unieuro.it/online/Console-Playstation-5/PlayStation-5-Slim-Digital-pidSON1000040657"),
           ]
           MAX_PRICE = 700  # EUR: higher prices are ignored (resellers)
 
@@ -113,6 +110,20 @@ jobs:
               return av, pr
 
           
+          def meta_price(page):
+              for sel in ('meta[property="product:price:amount"]', 'meta[property="og:price:amount"]', 'meta[itemprop="price"]', '[itemprop="price"]'):
+                  try:
+                      el = page.locator(sel).first
+                      if el.count():
+                          v = el.get_attribute("content") or el.inner_text(timeout=1000)
+                          p = price_of(v)
+                          if p:
+                              return p
+                  except Exception:
+                      pass
+              return None
+
+
           def visible(loc, limit=20):
               try:
                   n = min(loc.count(), limit)
@@ -148,6 +159,8 @@ jobs:
               if (status and status >= 400) or BOT.search(body[:3000]):
                   return BLOCK, "Il sito non ha permesso il controllo automatico", None
               av, pr = jsonld(page)
+              if pr is None:
+                  pr = meta_price(page)
               btn = has_buy(page)
               sold = bool(visible(page.get_by_text(SOLD)))
               if av in ("InStock", "LimitedAvailability", "OnlineOnly") and (btn or not sold):
@@ -162,6 +175,14 @@ jobs:
 
           
           def check(ctx, url):
+              res = check_once(ctx, url)
+              if res[0] == BLOCK:
+                  time.sleep(8)
+                  res = check_once(ctx, url)
+              return res
+
+
+          def check_once(ctx, url):
               page = ctx.new_page()
               try:
                   r = page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -173,6 +194,11 @@ jobs:
                   res = detect(page, r.status if r else None)
                   try:
                       print(f"    debug: status={r.status if r else None} url={page.url} title={page.title()[:120]!r}", flush=True)
+                      if res[0] in (OK, UNK):
+                          txt = page.inner_text("body", timeout=3000)
+                          hits = [l.strip() for l in txt.splitlines() if re.search(r"carrello|disponib|venduto|spedit|esaurit|€", l, re.I) and len(l.strip()) < 140]
+                          for l in hits[:12]:
+                              print("      | " + l, flush=True)
                   except Exception:
                       pass
                   return res
