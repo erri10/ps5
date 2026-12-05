@@ -51,14 +51,16 @@ jobs:
               ("MediaWorld", "PS5 Slim Digital (E Chassis 825GB)", "https://www.mediaworld.it/it/product/_sony-playstation-5-digital-edition-nero-bianco-165421836.html"),
               ("MediaWorld", "PS5 Slim con lettore (D Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-playstation-slim-bianco-134579763.html"),
               ("Unieuro", "PS5 Slim Digital 825GB", "https://www.unieuro.it/online/Console-Playstation-5/Playstation-5-Slim-Digital-pidSON1000050120"),
+              ("Euronics", "PS5 1TB con lettore (Slim CFI-2100)", "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---console-playstation%C2%AE5-%E2%80%93-1tb-bianco/252010974.html"),
+              ("Euronics", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---playstation%C2%AE5-edizione-digitale-%E2%80%93-825gb-bianco/252010975.html"),
+              ("Comet", "PS5 Slim con lettore 1TB", "https://www.comet.it/sony-console-playstation-5-1tb-PSX01938K-prdtt"),
+              ("Comet", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.comet.it/sony-playstation-5-edizione-digitale-825gb-PSX01939U-prdtt"),
+              ("Expert", "PS5 Digital (Slim)", "https://www.expert.it/it/it/exp/shop/product/console-playstation-5-edizione-digitale-gruppo-modello-slim/exp899283"),
+              ("PcComponentes", "PS5 Slim con lettore (E Chassis)", "https://www.pccomponentes.it/sony-playstation-5-slim-chassis-e"),
           ]
           # Shops that block automatic checks from GitHub's servers: shown as one-tap links
           MANUAL = [
-              ("Amazon.it", "Ricerca PS5 Slim: guarda solo le offerte vendute da Amazon", "https://www.amazon.it/s?k=playstation+5+slim"),
-              ("Euronics", "Apri il sito e cerca PS5 Slim", "https://www.euronics.it/"),
-              ("PcComponentes", "PS5 Slim (E Chassis), venduta da PcComponentes", "https://www.pccomponentes.it/sony-playstation-5-slim-chassis-e"),
-              ("Comet", "Apri il sito e cerca PS5 Slim", "https://www.comet.it/"),
-              ("Expert", "Apri il sito e cerca PS5 Slim", "https://www.expert.it/"),
+              ("Amazon.it", "Risultati PS5 Slim: guarda solo le offerte vendute da Amazon", "https://www.amazon.it/s?k=playstation+5+slim+console"),
           ]
           MAX_PRICE = 700  # EUR: higher prices are ignored (resellers)
 
@@ -300,7 +302,7 @@ jobs:
           {banner}
           {"".join(cards)}
           <h2 class="sec">Da controllare a mano</h2>
-          <p class="note">Questi negozi bloccano i controlli automatici. Un tocco e sei sul sito.</p>
+          <p class="note">Amazon blocca i controlli automatici. Un tocco e vedi le PS5 Slim in vendita.</p>
           {"".join(f'<a class="man" href="{e(u)}" target="_blank" rel="noopener"><b>{e(n)}</b><span>{e(t)}</span></a>' for n, t, u in MANUAL)}
           </main>
           <footer class="w">
