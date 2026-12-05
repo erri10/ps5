@@ -58,7 +58,7 @@ jobs:
           BUY = re.compile(r"^\s*(aggiungi al carrello|acquista ora|compra ora|accedi per acquistare|add to cart|buy now)\s*$", re.I)
           SOLD = re.compile(r"(al momento non disponibile|scorte attualmente esaurite|non disponibile online|prodotto non disponibile|"
                             r"attualmente non disponibile|temporaneamente non disponibile|\besaurit[oa]\b|sold out|avvisami quando|"
-                            r"out of stock|temporarily unavailable|notify me when)", re.I)
+                            r"out of stock|temporarily unavailable|notify me when|notifica disponibilit|^\s*non disponibile\s*$)", re.I)
           BOT = re.compile(r"(access denied|accesso negato|are you a human|verifica di non essere un robot|request unsuccessful|"
                            r"pardon our interruption|just a moment|enter the characters)", re.I)
 
@@ -149,7 +149,7 @@ jobs:
               return False
 
           
-          def detect(page, status):
+          def detect(page, status, shop):
               if re.search(r"queue-it\.net|queue\.", page.url, re.I):
                   return QUEUE, "Coda virtuale aperta: la vendita è in corso", None
               try:
@@ -161,6 +161,13 @@ jobs:
               av, pr = jsonld(page)
               if pr is None:
                   pr = meta_price(page)
+              if pr is None:
+                  m = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s?€|€\s?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})", body)
+                  if m:
+                      pr = price_of(m.group(1) or m.group(2))
+              seller = re.search(r"venduto(?: e spedito)? da\s+([^\n]{2,60})", body, re.I)
+              if seller and shop.split()[0].lower() not in seller.group(1).lower():
+                  return OUT, "Solo venditori terzi (" + seller.group(1).strip() + ")", pr
               btn = has_buy(page)
               sold = bool(visible(page.get_by_text(SOLD)))
               if av in ("InStock", "LimitedAvailability", "OnlineOnly") and (btn or not sold):
@@ -174,15 +181,15 @@ jobs:
               return UNK, "Pagina letta ma stato non chiaro: controlla a mano", pr
 
           
-          def check(ctx, url):
-              res = check_once(ctx, url)
+          def check(ctx, url, shop):
+              res = check_once(ctx, url, shop)
               if res[0] == BLOCK:
                   time.sleep(8)
-                  res = check_once(ctx, url)
+                  res = check_once(ctx, url, shop)
               return res
 
 
-          def check_once(ctx, url):
+          def check_once(ctx, url, shop):
               page = ctx.new_page()
               try:
                   r = page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -191,7 +198,7 @@ jobs:
                   except Exception:
                       pass
                   page.wait_for_timeout(2500)
-                  res = detect(page, r.status if r else None)
+                  res = detect(page, r.status if r else None, shop)
                   try:
                       print(f"    debug: status={r.status if r else None} url={page.url} title={page.title()[:120]!r}", flush=True)
                       if res[0] in (OK, UNK):
@@ -296,7 +303,7 @@ jobs:
                   ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
                                       user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                   for shop, name, url in PRODUCTS:
-                      s, d, p = check(ctx, url)
+                      s, d, p = check(ctx, url, shop)
                       if s == OK and p and p > MAX_PRICE:
                           s, d = OUT, f"Disponibile solo sopra {MAX_PRICE} €"
                       rows.append({"shop": shop, "name": name, "url": url, "s": s, "d": d, "p": p})
