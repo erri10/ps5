@@ -170,7 +170,12 @@ jobs:
                   except Exception:
                       pass
                   page.wait_for_timeout(2500)
-                  return detect(page, r.status if r else None)
+                  res = detect(page, r.status if r else None)
+                  try:
+                      print(f"    debug: status={r.status if r else None} url={page.url} title={page.title()[:120]!r}", flush=True)
+                  except Exception:
+                      pass
+                  return res
               except Exception as e:
                   return BLOCK, "Pagina non raggiungibile (" + type(e).__name__ + ")", None
               finally:
@@ -258,7 +263,10 @@ jobs:
               out.mkdir(exist_ok=True)
               rows = []
               with sync_playwright() as pw:
-                  b = pw.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  try:
+                      b = pw.chromium.launch(channel="chrome", headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  except Exception:
+                      b = pw.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
                   ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
                                       user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                   for shop, name, url in PRODUCTS:
