@@ -55,7 +55,6 @@ jobs:
               ("Euronics", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---playstation%C2%AE5-edizione-digitale-%E2%80%93-825gb-bianco/252010975.html"),
               ("Comet", "PS5 Slim con lettore 1TB", "https://www.comet.it/sony-console-playstation-5-1tb-PSX01938K-prdtt"),
               ("Comet", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.comet.it/sony-playstation-5-edizione-digitale-825gb-PSX01939U-prdtt"),
-              ("Expert", "PS5 Digital (Slim)", "https://www.expert.it/it/it/exp/shop/product/console-playstation-5-edizione-digitale-gruppo-modello-slim/exp899283"),
               ("PcComponentes", "PS5 Slim con lettore (E Chassis)", "https://www.pccomponentes.it/sony-playstation-5-slim-chassis-e"),
           ]
           # Shops that block automatic checks from GitHub's servers: shown as one-tap links
@@ -170,6 +169,8 @@ jobs:
                   title = page.title()
               except Exception:
                   title = ""
+              if status == 404:
+                  return UNK, "La pagina del prodotto non esiste più", None
               if (status and status >= 400) or BOT.search(body[:3000]) or re.search(r"attention required|cloudflare", title, re.I):
                   return BLOCK, "Il sito non ha permesso il controllo automatico", None
               av, pr = jsonld(page)
