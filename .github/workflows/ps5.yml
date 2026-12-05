@@ -156,7 +156,11 @@ jobs:
                   body = page.inner_text("body", timeout=5000)[:20000]
               except Exception:
                   body = ""
-              if (status and status >= 400) or BOT.search(body[:3000]):
+              try:
+                  title = page.title()
+              except Exception:
+                  title = ""
+              if (status and status >= 400) or BOT.search(body[:3000]) or re.search(r"attention required|cloudflare", title, re.I):
                   return BLOCK, "Il sito non ha permesso il controllo automatico", None
               av, pr = jsonld(page)
               if pr is None:
