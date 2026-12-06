@@ -1,0 +1,429 @@
+name: PS5 Slim round
+
+on:
+  workflow_call:
+    inputs:
+      wait_minutes:
+        type: number
+        default: 0
+      artifact:
+        type: string
+        required: true
+      test_notify:
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Wait for my turn
+        if: inputs.wait_minutes > 0
+        run: sleep $(( ${{ inputs.wait_minutes }} * 60 ))
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Check shops
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ROUNDS: "1"
+          TEST_NOTIFY: ${{ inputs.test_notify }}
+        run: |
+          cat > monitor.py <<'PY'
+          import html, json, os, re, time, random, sys, urllib.request
+          from datetime import datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          from playwright.sync_api import sync_playwright
+
+          PRODUCTS = [
+              ("Gamelife", "PS5 Slim Digital (E Chassis)", "https://www.gamelife.it/en/hwp50056-playstation-5-slim-digital-edition-e-chassis"),
+              ("Gamelife", "PS5 Slim con lettore (E Chassis)", "https://www.gamelife.it/en/hwp50055-playstation-5-slim-e-chassis"),
+              ("Gamelife", "PS5 Slim Digital (D Chassis)", "https://www.gamelife.it/en/hwp50041-playstation-5-slim-digital-edition-d-chassis"),
+              ("Gamelife", "PS5 Slim con lettore (D Chassis)", "https://www.gamelife.it/en/hwp50039-playstation-5-slim-d-chassis"),
+              ("PlayStation Direct", "PS5 1TB con lettore (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-console-1-tb"),
+              ("PlayStation Direct", "PS5 Digital 825GB (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-digital-edition-console-825-gb"),
+              ("MediaWorld", "PS5 Slim Disc (E Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-disc-e-chassis-white-1000049741-nero-bianco-163866242.html"),
+              ("MediaWorld", "PS5 Slim Digital (E Chassis 825GB)", "https://www.mediaworld.it/it/product/_sony-playstation-5-digital-edition-nero-bianco-165421836.html"),
+              ("MediaWorld", "PS5 Slim con lettore (D Chassis)", "https://www.mediaworld.it/it/product/_sony-ps5-playstation-slim-bianco-134579763.html"),
+              ("Unieuro", "PS5 Slim Digital 825GB", "https://www.unieuro.it/online/Console-Playstation-5/Playstation-5-Slim-Digital-pidSON1000050120"),
+              ("Euronics", "PS5 1TB con lettore (Slim CFI-2100)", "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---console-playstation%C2%AE5-%E2%80%93-1tb-bianco/252010974.html"),
+              ("Euronics", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---playstation%C2%AE5-edizione-digitale-%E2%80%93-825gb-bianco/252010975.html"),
+              ("Comet", "PS5 Slim con lettore 1TB", "https://www.comet.it/sony-console-playstation-5-1tb-PSX01938K-prdtt"),
+              ("Comet", "PS5 Digital 825GB (Slim CFI-2100)", "https://www.comet.it/sony-playstation-5-edizione-digitale-825gb-PSX01939U-prdtt"),
+              ("PcComponentes", "PS5 Slim con lettore (E Chassis)", "https://www.pccomponentes.it/sony-playstation-5-slim-chassis-e"),
+          ]
+          # Shops that block automatic checks from GitHub's servers: shown as one-tap links
+          MANUAL = [
+              ("Amazon.it", "Risultati PS5 Slim: guarda solo le offerte vendute da Amazon", "https://www.amazon.it/s?k=playstation+5+slim+console"),
+          ]
+          MAX_PRICE = 700  # EUR: higher prices are ignored (resellers)
+
+          OK, OUT, QUEUE, BLOCK, UNK = "ok", "out", "queue", "block", "unk"
+          BUY = re.compile(r"^\s*(aggiungi al carrello|acquista ora|compra ora|accedi per acquistare|add to cart|buy now)\s*$", re.I)
+          SOLD = re.compile(r"(al momento non disponibile|scorte attualmente esaurite|non disponibile online|prodotto non disponibile|"
+                            r"attualmente non disponibile|temporaneamente non disponibile|\besaurit[oa]\b|sold out|avvisami quando|"
+                            r"out of stock|temporarily unavailable|notify me when|notifica disponibilit|^\s*non disponibile\s*$)", re.I)
+          BOT = re.compile(r"(access denied|accesso negato|are you a human|verifica di non essere un robot|request unsuccessful|"
+                           r"pardon our interruption|just a moment|enter the characters)", re.I)
+
+          
+          def price_of(t):
+              m = re.search(r"(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)", str(t or ""))
+              if not m:
+                  return None
+              s = m.group(1).replace(" ", "")
+              if "," in s:
+                  s = s.replace(".", "").replace(",", ".")
+              try:
+                  return float(s)
+              except ValueError:
+                  return None
+
+          
+          def jsonld(page):
+              try:
+                  blobs = page.eval_on_selector_all('script[type="application/ld+json"]', "e => e.map(x => x.textContent)")
+              except Exception:
+                  return None, None
+
+              def walk(n):
+                  if isinstance(n, list):
+                      for x in n:
+                          yield from walk(x)
+                  elif isinstance(n, dict):
+                      yield n
+                      for k in ("@graph", "offers", "mainEntity", "itemOffered"):
+                          if k in n:
+                              yield from walk(n[k])
+
+              av = pr = None
+              for b in blobs:
+                  try:
+                      data = json.loads(b)
+                  except Exception:
+                      continue
+                  for n in walk(data):
+                      if "used" in str(n.get("itemCondition", "")).lower():
+                          continue
+                      a = n.get("availability")
+                      if isinstance(a, str) and av is None:
+                          av = a.rsplit("/", 1)[-1]
+                      p = n.get("price") or n.get("lowPrice")
+                      if p is not None and pr is None:
+                          pr = price_of(p)
+              return av, pr
+
+          
+          def meta_price(page):
+              for sel in ('meta[property="product:price:amount"]', 'meta[property="og:price:amount"]', 'meta[itemprop="price"]', '[itemprop="price"]'):
+                  try:
+                      el = page.locator(sel).first
+                      if el.count():
+                          v = el.get_attribute("content") or el.inner_text(timeout=1000)
+                          p = price_of(v)
+                          if p:
+                              return p
+                  except Exception:
+                      pass
+              return None
+
+
+          def visible(loc, limit=20):
+              try:
+                  n = min(loc.count(), limit)
+              except Exception:
+                  return []
+              out = []
+              for i in range(n):
+                  try:
+                      if loc.nth(i).is_visible():
+                          out.append(loc.nth(i))
+                  except Exception:
+                      pass
+              return out
+
+          
+          def has_buy(page):
+              for el in visible(page.locator("button, a[role=button], input[type=submit]").filter(has_text=BUY), 15):
+                  try:
+                      if el.is_enabled() and el.get_attribute("aria-disabled") != "true" and "disabled" not in (el.get_attribute("class") or "").lower():
+                          return True
+                  except Exception:
+                      pass
+              return False
+
+          
+          def detect(page, status, shop):
+              if re.search(r"queue-it\.net|queue\.", page.url, re.I):
+                  return QUEUE, "Coda virtuale aperta: la vendita è in corso", None
+              try:
+                  body = page.inner_text("body", timeout=5000)[:20000]
+              except Exception:
+                  body = ""
+              try:
+                  title = page.title()
+              except Exception:
+                  title = ""
+              if status == 404:
+                  return UNK, "La pagina del prodotto non esiste più", None
+              if (status and status >= 400) or BOT.search(body[:3000]) or re.search(r"attention required|cloudflare", title, re.I):
+                  return BLOCK, "Il sito non ha permesso il controllo automatico", None
+              av, pr = jsonld(page)
+              if pr is None:
+                  pr = meta_price(page)
+              if pr is None:
+                  m = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s?€|€\s?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})", body)
+                  if m:
+                      pr = price_of(m.group(1) or m.group(2))
+              seller = re.search(r"venduto(?: e spedito)? da\s+([^\n]{2,60})", body, re.I)
+              if seller and shop.split()[0].lower() not in seller.group(1).lower():
+                  return OUT, "Solo venditori terzi (" + seller.group(1).strip() + ")", pr
+              btn = has_buy(page)
+              sold = bool(visible(page.get_by_text(SOLD)))
+              if av in ("InStock", "LimitedAvailability", "OnlineOnly") and (btn or not sold):
+                  return OK, "In vendita online", pr
+              if av in ("OutOfStock", "SoldOut", "Discontinued", "BackOrder", "InStoreOnly") and not (btn and not sold):
+                  return OUT, "Esaurita online", pr
+              if btn and not sold:
+                  return OK, "Pulsante d'acquisto attivo", pr
+              if sold:
+                  return OUT, "Esaurita online", pr
+              return UNK, "Pagina letta ma stato non chiaro: controlla a mano", pr
+
+          
+          def check(ctx, url, shop):
+              res = check_once(ctx, url, shop)
+              if res[0] == BLOCK:
+                  time.sleep(8)
+                  res = check_once(ctx, url, shop)
+              return res
+
+
+          def check_once(ctx, url, shop):
+              page = ctx.new_page()
+              try:
+                  r = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                  try:
+                      page.wait_for_load_state("networkidle", timeout=15000)
+                  except Exception:
+                      pass
+                  page.wait_for_timeout(2500)
+                  res = detect(page, r.status if r else None, shop)
+                  try:
+                      print(f"    debug: status={r.status if r else None} url={page.url} title={page.title()[:120]!r}", flush=True)
+                      if res[0] in (OK, UNK):
+                          txt = page.inner_text("body", timeout=3000)
+                          hits = [l.strip() for l in txt.splitlines() if re.search(r"carrello|disponib|venduto|spedit|esaurit|€", l, re.I) and len(l.strip()) < 140]
+                          for l in hits[:12]:
+                              print("      | " + l, flush=True)
+                  except Exception:
+                      pass
+                  return res
+              except Exception as e:
+                  return BLOCK, "Pagina non raggiungibile (" + type(e).__name__ + ")", None
+              finally:
+                  page.close()
+
+          
+          LABEL = {OK: "Disponibile", QUEUE: "Coda aperta", OUT: "Esaurita", UNK: "Da verificare", BLOCK: "Non controllabile"}
+          ORDER = {OK: 0, QUEUE: 1, UNK: 2, OUT: 3, BLOCK: 4}
+
+          
+          def render(rows, now):
+              e = html.escape
+              rows = sorted(rows, key=lambda r: (ORDER[r["s"]], r["shop"]))
+              good = [r for r in rows if r["s"] in (OK, QUEUE)]
+              banner = (f'<div class="hit"><b>{len(good)} {"offerta disponibile" if len(good) == 1 else "offerte disponibili"} adesso</b>'
+                        f'<span>Tocca "Vai al sito" e compra subito: le scorte finiscono in fretta.</span></div>') if good else \
+                       '<div class="miss"><b>Nessuna PS5 Slim disponibile nei negozi controllati</b><span>La pagina si aggiorna da sola ogni 10 minuti circa.</span></div>'
+              cards = []
+              for r in rows:
+                  p = f'{r["p"]:.2f} €'.replace(".", ",") if r.get("p") else ""
+                  cards.append(f'''<article class="c {r["s"]}">
+            <div class="h"><span class="shop">{e(r["shop"])}</span><span class="tag">{LABEL[r["s"]]}</span></div>
+            <h2>{e(r["name"])}</h2>
+            <p class="d">{e(r["d"])}{(" · " + p) if p else ""}</p>
+            <a class="go" href="{e(r["url"])}" target="_blank" rel="noopener">Vai al sito</a>
+          </article>''')
+              stamp = now.strftime("%d/%m/%Y alle %H:%M")
+              counts = {k: sum(1 for r in rows if r["s"] == k) for k in LABEL}
+              return f'''<!DOCTYPE html>
+          <html lang="it"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta http-equiv="refresh" content="300">
+          <meta name="apple-mobile-web-app-capable" content="yes">
+          <meta name="apple-mobile-web-app-title" content="PS5 Slim">
+          <title>PS5 Slim: dove comprarla</title>
+          <style>
+          :root{{color-scheme:light dark;--bg:light-dark(#f3f6f4,#0b1512);--card:light-dark(#fff,#13221d);--ink:light-dark(#10201b,#e9f2ee);--mute:light-dark(#5b6b65,#9db1a9);--line:light-dark(#dde5e1,#23362f);--hero:#00463c;--lime:#e6f5c8;--ok:light-dark(#1b7a3a,#7fd69a);--okbg:light-dark(#e2f6e7,#123222);--bad:light-dark(#b23a28,#ff9d8c);--badbg:light-dark(#ffece8,#3a1c17);--warn:light-dark(#8a5a00,#f2c46b);--warnbg:light-dark(#fff4dc,#33280f)}}
+          *{{box-sizing:border-box;min-width:0}}
+          body{{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif}}
+          header{{background:var(--hero);color:#fff;padding:26px 18px 22px}}
+          .w{{max-width:680px;margin:0 auto}}
+          h1{{font-size:clamp(28px,8vw,40px);line-height:1.05;margin:0}}
+          .sub{{color:var(--lime);margin:8px 0 0;font-size:15px}}
+          .sum{{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}}
+          .sum span{{background:rgba(255,255,255,.12);border-radius:999px;padding:4px 12px;font-size:14px}}
+          main{{padding:18px 14px 8px}}
+          .hit,.miss{{border-radius:14px;padding:14px 16px;margin-bottom:16px;display:grid;gap:2px}}
+          .hit{{background:var(--lime);color:#10201b}}
+          .miss{{background:var(--card);border:1px solid var(--line)}}
+          .hit span,.miss span{{font-size:14px;opacity:.85}}
+          .c{{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}}
+          .c.ok,.c.queue{{border:2px solid var(--ok)}}
+          .h{{display:flex;justify-content:space-between;gap:10px;align-items:center}}
+          .shop{{font-size:14px;color:var(--mute);font-weight:600}}
+          .tag{{font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap}}
+          .ok .tag,.queue .tag{{background:var(--okbg);color:var(--ok)}}
+          .out .tag{{background:var(--badbg);color:var(--bad)}}
+          .unk .tag{{background:var(--warnbg);color:var(--warn)}}
+          .block .tag{{background:var(--line);color:var(--mute)}}
+          h2{{font-size:18px;margin:6px 0 2px;line-height:1.25}}
+          .d{{margin:0 0 12px;color:var(--mute);font-size:14px}}
+          .go{{display:flex;align-items:center;justify-content:center;min-height:46px;border-radius:12px;text-decoration:none;font-weight:700;background:var(--line);color:var(--ink)}}
+          .ok .go,.queue .go{{background:var(--hero);color:#fff}}
+          .sec{{font-size:20px;margin:26px 0 4px}}
+          .note{{margin:0 0 10px;color:var(--mute);font-size:14px}}
+          .man{{display:grid;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-bottom:8px;text-decoration:none;color:var(--ink)}}
+          .man span{{color:var(--mute);font-size:14px}}
+          footer{{padding:6px 14px 34px;color:var(--mute);font-size:13px}}
+          footer a{{color:inherit}}
+          </style></head><body>
+          <header><div class="w">
+          <h1>PS5 Slim: dove comprarla</h1>
+          <p class="sub">Ultimo controllo: {stamp}</p>
+          <div class="sum"><span>{counts[OK] + counts[QUEUE]} disponibili</span><span>{counts[OUT]} esaurite</span><span>{counts[UNK] + counts[BLOCK]} da verificare</span></div>
+          </div></header>
+          <main class="w">
+          {banner}
+          {"".join(cards)}
+          <h2 class="sec">Da controllare a mano</h2>
+          <p class="note">Amazon blocca i controlli automatici. Un tocco e vedi le PS5 Slim in vendita.</p>
+          {"".join(f'<a class="man" href="{e(u)}" target="_blank" rel="noopener"><b>{e(n)}</b><span>{e(t)}</span></a>' for n, t, u in MANUAL)}
+          </main>
+          <footer class="w">
+          <p>Si controllano solo le offerte nuove vendute dai negozi, fino a {MAX_PRICE} €. "Non controllabile" significa che il negozio blocca i controlli automatici: tocca "Vai al sito" per guardare a mano.</p>
+          <p>Altri negozi, tutti insieme: <a href="https://www.trovaprezzi.it/console/prezzi-scheda-prodotto/sony_ps5_slim_console-v">Trovaprezzi con lettore</a> · <a href="https://www.trovaprezzi.it/console/prezzi-scheda-prodotto/sony_ps5_slim_digital_edition">Trovaprezzi Digital</a></p>
+          </footer>
+          </body></html>'''
+
+          
+          TITLE = "PS5 disponibile:"
+
+
+          def gh(method, path, data=None):
+              tok, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+              if not tok or not repo:
+                  return None
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}", method=method,
+                                           data=json.dumps(data).encode() if data is not None else None,
+                                           headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                                                    "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else None
+
+
+          def notify(rows):
+              """Open a GitHub issue (= push notification in the GitHub app) when a product becomes available;
+              close it when the shop shows it sold out again."""
+              try:
+                  issues = gh("GET", "/issues?state=open&per_page=100") or []
+                  open_ = {}
+                  for i in issues:
+                      if "pull_request" not in i and i.get("title", "").startswith(TITLE) and i.get("body"):
+                          open_[i["body"].splitlines()[0].strip()] = i
+                  now = datetime.now(ZoneInfo("Europe/Rome")).strftime("%d/%m alle %H:%M")
+                  for r in rows:
+                      if r["s"] in (OK, QUEUE) and r["url"] not in open_:
+                          p = f' · {r["p"]:.2f} €'.replace(".", ",") if r.get("p") else ""
+                          gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")],
+                                                 "title": f'{TITLE} {r["shop"]} – {r["name"]}',
+                                                 "body": f'{r["url"]}\n\n**{LABEL[r["s"]]}**{p}\n{r["d"]}\nVisto il {now}.\n\nTocca il link qui sopra per comprarla.'})
+                          print(f'  >> NOTIFICA inviata: {r["shop"]} - {r["name"]}', flush=True)
+                  for r in rows:
+                      i = open_.get(r["url"])
+                      if i and r["s"] == OUT:
+                          gh("POST", f'/issues/{i["number"]}/comments', {"body": "Di nuovo esaurita."})
+                          gh("PATCH", f'/issues/{i["number"]}', {"state": "closed"})
+              except Exception as e:
+                  print("  !! notifica non riuscita:", type(e).__name__, e, flush=True)
+
+
+          def check_all(ctx):
+              rows = []
+              for shop, name, url in PRODUCTS:
+                  s, d, p = check(ctx, url, shop)
+                  if s == OK and p and p > MAX_PRICE:
+                      s, d = OUT, f"Disponibile solo sopra {MAX_PRICE} €"
+                  rows.append({"shop": shop, "name": name, "url": url, "s": s, "d": d, "p": p})
+                  print(f"{LABEL[s]:<18} {shop} - {name}  [{d}]" + (f" {p:.2f} EUR" if p else ""), flush=True)
+                  time.sleep(random.uniform(2, 5))
+              return rows
+
+
+          def main():
+              out = Path("site")
+              out.mkdir(exist_ok=True)
+              rows = []
+              with sync_playwright() as pw:
+                  try:
+                      b = pw.chromium.launch(channel="chrome", headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  except Exception:
+                      b = pw.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
+                                      user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                  if os.environ.get("TEST_NOTIFY") == "true":
+                      gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")], "title": "Prova notifica PS5", "body": "Se ricevi questa notifica sull'iPhone, gli avvisi funzionano. Puoi chiudere questo avviso."})
+                      print("  >> notifica di prova inviata", flush=True)
+                  rounds = max(1, int(os.environ.get("ROUNDS", "1") or 1))
+                  for n in range(rounds):
+                      start = time.time()
+                      print(f"--- giro {n + 1} di {rounds} ---", flush=True)
+                      rows = check_all(ctx)
+                      notify(rows)
+                      if n < rounds - 1:
+                          time.sleep(max(0, 600 - (time.time() - start)))
+                  b.close()
+              now = datetime.now(ZoneInfo("Europe/Rome"))
+              (out / "index.html").write_text(render(rows, now), encoding="utf-8")
+              (out / "status.json").write_text(json.dumps({"checked": now.isoformat(timespec="minutes"), "items": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+          
+          if __name__ == "__main__":
+              main()
+          PY
+          python monitor.py
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          name: ${{ inputs.artifact }}
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ inputs.artifact }}
+
+      - name: Wait before retrying deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 45
+
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ inputs.artifact }}
