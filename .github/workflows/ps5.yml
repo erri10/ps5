@@ -355,7 +355,8 @@ jobs:
                   for r in rows:
                       if r["s"] in (OK, QUEUE) and r["url"] not in open_:
                           p = f' · {r["p"]:.2f} €'.replace(".", ",") if r.get("p") else ""
-                          gh("POST", "/issues", {"title": f'{TITLE} {r["shop"]} – {r["name"]}',
+                          gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")],
+                                                 "title": f'{TITLE} {r["shop"]} – {r["name"]}',
                                                  "body": f'{r["url"]}\n\n**{LABEL[r["s"]]}**{p}\n{r["d"]}\nVisto il {now}.\n\nTocca il link qui sopra per comprarla.'})
                           print(f'  >> NOTIFICA inviata: {r["shop"]} - {r["name"]}', flush=True)
                   for r in rows:
@@ -391,7 +392,7 @@ jobs:
                   ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
                                       user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                   if os.environ.get("TEST_NOTIFY") == "true":
-                      gh("POST", "/issues", {"title": "Prova notifica PS5", "body": "Se ricevi questa notifica sull'iPhone, gli avvisi funzionano. Puoi chiudere questo avviso."})
+                      gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")], "title": "Prova notifica PS5", "body": "Se ricevi questa notifica sull'iPhone, gli avvisi funzionano. Puoi chiudere questo avviso."})
                       print("  >> notifica di prova inviata", flush=True)
                   rounds = max(1, int(os.environ.get("ROUNDS", "1") or 1))
                   for n in range(rounds):
