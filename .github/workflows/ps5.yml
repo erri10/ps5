@@ -2,13 +2,22 @@ name: PS5 Slim
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7 * * * *"   # GitHub starts it about once an hour; each run checks 5 times, 10 minutes apart
   workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Quanti giri di controllo (uno ogni 10 minuti)"
+        default: "5"
+      test_notify:
+        description: "Invia una notifica di prova"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   pages: write
   id-token: write
+  issues: write
 
 concurrency:
   group: pages
@@ -17,7 +26,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -32,9 +41,13 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Check shops
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          TEST_NOTIFY: ${{ inputs.test_notify || false }}
         run: |
           cat > monitor.py <<'PY'
-          import html, json, re, time, random, sys
+          import html, json, os, re, time, random, sys, urllib.request
           from datetime import datetime
           from pathlib import Path
           from zoneinfo import ZoneInfo
@@ -313,6 +326,59 @@ jobs:
           </body></html>'''
 
           
+          TITLE = "PS5 disponibile:"
+
+
+          def gh(method, path, data=None):
+              tok, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+              if not tok or not repo:
+                  return None
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}", method=method,
+                                           data=json.dumps(data).encode() if data is not None else None,
+                                           headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                                                    "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else None
+
+
+          def notify(rows):
+              """Open a GitHub issue (= push notification in the GitHub app) when a product becomes available;
+              close it when the shop shows it sold out again."""
+              try:
+                  issues = gh("GET", "/issues?state=open&per_page=100") or []
+                  open_ = {}
+                  for i in issues:
+                      if "pull_request" not in i and i.get("title", "").startswith(TITLE) and i.get("body"):
+                          open_[i["body"].splitlines()[0].strip()] = i
+                  now = datetime.now(ZoneInfo("Europe/Rome")).strftime("%d/%m alle %H:%M")
+                  for r in rows:
+                      if r["s"] in (OK, QUEUE) and r["url"] not in open_:
+                          p = f' · {r["p"]:.2f} €'.replace(".", ",") if r.get("p") else ""
+                          gh("POST", "/issues", {"title": f'{TITLE} {r["shop"]} – {r["name"]}',
+                                                 "body": f'{r["url"]}\n\n**{LABEL[r["s"]]}**{p}\n{r["d"]}\nVisto il {now}.\n\nTocca il link qui sopra per comprarla.'})
+                          print(f'  >> NOTIFICA inviata: {r["shop"]} - {r["name"]}', flush=True)
+                  for r in rows:
+                      i = open_.get(r["url"])
+                      if i and r["s"] == OUT:
+                          gh("POST", f'/issues/{i["number"]}/comments', {"body": "Di nuovo esaurita."})
+                          gh("PATCH", f'/issues/{i["number"]}', {"state": "closed"})
+              except Exception as e:
+                  print("  !! notifica non riuscita:", type(e).__name__, e, flush=True)
+
+
+          def check_all(ctx):
+              rows = []
+              for shop, name, url in PRODUCTS:
+                  s, d, p = check(ctx, url, shop)
+                  if s == OK and p and p > MAX_PRICE:
+                      s, d = OUT, f"Disponibile solo sopra {MAX_PRICE} €"
+                  rows.append({"shop": shop, "name": name, "url": url, "s": s, "d": d, "p": p})
+                  print(f"{LABEL[s]:<18} {shop} - {name}  [{d}]" + (f" {p:.2f} EUR" if p else ""), flush=True)
+                  time.sleep(random.uniform(2, 5))
+              return rows
+
+
           def main():
               out = Path("site")
               out.mkdir(exist_ok=True)
@@ -324,13 +390,17 @@ jobs:
                       b = pw.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
                   ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
                                       user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                  for shop, name, url in PRODUCTS:
-                      s, d, p = check(ctx, url, shop)
-                      if s == OK and p and p > MAX_PRICE:
-                          s, d = OUT, f"Disponibile solo sopra {MAX_PRICE} €"
-                      rows.append({"shop": shop, "name": name, "url": url, "s": s, "d": d, "p": p})
-                      print(f"{LABEL[s]:<18} {shop} - {name}  [{d}]" + (f" {p:.2f} EUR" if p else ""), flush=True)
-                      time.sleep(random.uniform(2, 5))
+                  if os.environ.get("TEST_NOTIFY") == "true":
+                      gh("POST", "/issues", {"title": "Prova notifica PS5", "body": "Se ricevi questa notifica sull'iPhone, gli avvisi funzionano. Puoi chiudere questo avviso."})
+                      print("  >> notifica di prova inviata", flush=True)
+                  rounds = max(1, int(os.environ.get("ROUNDS", "1") or 1))
+                  for n in range(rounds):
+                      start = time.time()
+                      print(f"--- giro {n + 1} di {rounds} ---", flush=True)
+                      rows = check_all(ctx)
+                      notify(rows)
+                      if n < rounds - 1:
+                          time.sleep(max(0, 600 - (time.time() - start)))
                   b.close()
               now = datetime.now(ZoneInfo("Europe/Rome"))
               (out / "index.html").write_text(render(rows, now), encoding="utf-8")
