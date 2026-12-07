@@ -44,7 +44,21 @@
   "https://www.euronics.it/gaming/playstation-5/console-ps5/sony-computer---playstation%C2%AE5-edizione-digitale-%E2%80%93-825gb-bianco/252010975.html": {
    "m": "out",
    "t": "2026-12-07T21:04+01:00"
+  },
+  "https://www.gamelife.it/en/hwp50056-playstation-5-slim-digital-edition-e-chassis": {
+   "m": "ok",
+   "t": "2026-12-07T22:47+01:00"
   }
  },
- "events": []
+ "events": [
+  {
+   "t": "2026-12-07T22:47+01:00",
+   "shop": "Gamelife",
+   "name": "PS5 Slim Digital (E Chassis)",
+   "url": "https://www.gamelife.it/en/hwp50056-playstation-5-slim-digital-edition-e-chassis",
+   "to": "ok",
+   "p": null,
+   "from_t": null
+  }
+ ]
 }
