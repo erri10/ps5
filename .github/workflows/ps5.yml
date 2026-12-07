@@ -2,7 +2,7 @@ name: PS5 Slim
 
 on:
   schedule:
-    - cron: "7 * * * *"   # GitHub starts it about once an hour; it then checks 5 times, ~10 minutes apart
+    - cron: "7 * * * *"   # GitHub starts it roughly hourly (often late); each run checks 10 times ~10 min apart, and the next run queues behind it, so there are no gaps
   workflow_dispatch:
     inputs:
       test_notify:
@@ -62,4 +62,49 @@ jobs:
     with:
       wait_minutes: 4
       artifact: site-5
+      test_notify: ${{ false }}
+
+  round6:
+    needs: round5
+    if: ${{ always() }}
+    uses: ./.github/workflows/check.yml
+    with:
+      wait_minutes: 4
+      artifact: site-6
+      test_notify: ${{ false }}
+
+  round7:
+    needs: round6
+    if: ${{ always() }}
+    uses: ./.github/workflows/check.yml
+    with:
+      wait_minutes: 4
+      artifact: site-7
+      test_notify: ${{ false }}
+
+  round8:
+    needs: round7
+    if: ${{ always() }}
+    uses: ./.github/workflows/check.yml
+    with:
+      wait_minutes: 4
+      artifact: site-8
+      test_notify: ${{ false }}
+
+  round9:
+    needs: round8
+    if: ${{ always() }}
+    uses: ./.github/workflows/check.yml
+    with:
+      wait_minutes: 4
+      artifact: site-9
+      test_notify: ${{ false }}
+
+  round10:
+    needs: round9
+    if: ${{ always() }}
+    uses: ./.github/workflows/check.yml
+    with:
+      wait_minutes: 4
+      artifact: site-10
       test_notify: ${{ false }}
