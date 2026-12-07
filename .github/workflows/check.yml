@@ -34,6 +34,13 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
 
+      - name: Load history
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          ref: data
+          path: hist
+
       - name: Check shops
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -241,7 +248,7 @@ jobs:
           ORDER = {OK: 0, QUEUE: 1, UNK: 2, OUT: 3, BLOCK: 4}
 
           
-          def render(rows, now):
+          def render(rows, now, hist=None):
               e = html.escape
               rows = sorted(rows, key=lambda r: (ORDER[r["s"]], r["shop"]))
               good = [r for r in rows if r["s"] in (OK, QUEUE)]
@@ -258,6 +265,7 @@ jobs:
             <a class="go" href="{e(r["url"])}" target="_blank" rel="noopener">Vai al sito</a>
           </article>''')
               stamp = now.strftime("%d/%m/%Y alle %H:%M")
+              hist_html = render_hist(hist) if hist else ""
               counts = {k: sum(1 for r in rows if r["s"] == k) for k in LABEL}
               return f'''<!DOCTYPE html>
           <html lang="it"><head><meta charset="utf-8">
@@ -298,6 +306,14 @@ jobs:
           .note{{margin:0 0 10px;color:var(--mute);font-size:14px}}
           .man{{display:grid;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-bottom:8px;text-decoration:none;color:var(--ink)}}
           .man span{{color:var(--mute);font-size:14px}}
+          .hs{{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-bottom:8px}}
+          .hs summary{{display:flex;justify-content:space-between;gap:10px;cursor:pointer;min-height:24px;list-style:none}}
+          .hs summary::-webkit-details-marker{{display:none}}
+          .hs summary span{{color:var(--mute);font-size:14px;text-align:right}}
+          .hs ul{{list-style:none;margin:10px 0 0;padding:0}}
+          .hs li{{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}}
+          .hs .t{{white-space:nowrap;color:var(--mute);min-width:84px}}
+          .g{{color:var(--ok)}}.r{{color:var(--bad)}}
           footer{{padding:6px 14px 34px;color:var(--mute);font-size:13px}}
           footer a{{color:inherit}}
           </style></head><body>
@@ -312,6 +328,7 @@ jobs:
           <h2 class="sec">Da controllare a mano</h2>
           <p class="note">Amazon blocca i controlli automatici. Un tocco e vedi le PS5 Slim in vendita.</p>
           {"".join(f'<a class="man" href="{e(u)}" target="_blank" rel="noopener"><b>{e(n)}</b><span>{e(t)}</span></a>' for n, t, u in MANUAL)}
+          {hist_html}
           </main>
           <footer class="w">
           <p>Si controllano solo le offerte nuove vendute dai negozi, fino a {MAX_PRICE} €. "Non controllabile" significa che il negozio blocca i controlli automatici: tocca "Vai al sito" per guardare a mano.</p>
@@ -362,6 +379,76 @@ jobs:
                   print("  !! notifica non riuscita:", type(e).__name__, e, flush=True)
 
 
+          HIST = Path("history.json")
+          MEANING = {OK: "ok", QUEUE: "ok", OUT: "out"}  # blocked / unclear checks don't change the history
+
+
+          def load_hist():
+              try:
+                  h = json.loads(HIST.read_text(encoding="utf-8"))
+              except Exception:
+                  h = {}
+              h.setdefault("since", datetime.now(ZoneInfo("Europe/Rome")).isoformat(timespec="minutes"))
+              h.setdefault("last", {})
+              h.setdefault("events", [])
+              return h
+
+
+          def update_hist(h, rows):
+              now = datetime.now(ZoneInfo("Europe/Rome")).isoformat(timespec="minutes")
+              for r in rows:
+                  m = MEANING.get(r["s"])
+                  if not m:
+                      continue
+                  prev = h["last"].get(r["url"])
+                  if prev is not None and prev["m"] == m:
+                      continue
+                  if prev is not None or m == "ok":
+                      h["events"].append({"t": now, "shop": r["shop"], "name": r["name"], "url": r["url"],
+                                          "to": m, "p": r.get("p"), "from_t": prev["t"] if prev else None})
+                  h["last"][r["url"]] = {"m": m, "t": now}
+              h["events"] = h["events"][-500:]
+
+
+          def fmt_t(iso):
+              return datetime.fromisoformat(iso).strftime("%d/%m %H:%M")
+
+
+          def render_hist(h):
+              e = html.escape
+              shops = []
+              for shop, _, _ in PRODUCTS:
+                  if shop not in shops:
+                      shops.append(shop)
+              blocks = []
+              for shop in shops:
+                  evs = [x for x in h["events"] if x["shop"] == shop]
+                  oks = [x for x in evs if x["to"] == "ok"]
+                  urls = [u for sh, _, u in PRODUCTS if sh == shop]
+                  if oks:
+                      last = f"ultimo rientro {fmt_t(oks[-1]['t'])}"
+                  elif not any(u in h["last"] for u in urls):
+                      last = "non controllabile in automatico"
+                  else:
+                      last = "nessun rientro visto"
+                  lines = []
+                  for x in reversed(evs[-10:]):
+                      if x["to"] == "ok":
+                          p = f' · {x["p"]:.2f} €'.replace(".", ",") if x.get("p") else ""
+                          what = f'<b class="g">Disponibile</b>{p}'
+                      else:
+                          dur = ""
+                          if x.get("from_t"):
+                              mins = int((datetime.fromisoformat(x["t"]) - datetime.fromisoformat(x["from_t"])).total_seconds() // 60)
+                              dur = f" · era disponibile da circa {mins} min" if mins < 120 else f" · era disponibile da circa {mins // 60} h"
+                          what = f'<b class="r">Esaurita</b>{dur}'
+                      lines.append(f'<li><span class="t">{fmt_t(x["t"])}</span><span>{e(x["name"])}<br>{what}</span></li>')
+                  inner = "<ul>" + "".join(lines) + "</ul>" if lines else '<p class="note">Ancora nessun cambiamento registrato.</p>'
+                  blocks.append(f'<details class="hs"><summary><b>{e(shop)}</b><span>{last}</span></summary>{inner}</details>')
+              return (f'<h2 class="sec">Storico per negozio</h2><p class="note">Ogni passaggio tra esaurita e disponibile, registrato dal {fmt_t(h["since"])}. '
+                      f'I controlli bloccati non contano.</p>' + "".join(blocks))
+
+
           def check_all(ctx):
               rows = []
               for shop, name, url in PRODUCTS:
@@ -388,24 +475,43 @@ jobs:
                   if os.environ.get("TEST_NOTIFY") == "true":
                       gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")], "title": "Prova notifica PS5", "body": "Se ricevi questa notifica sull'iPhone, gli avvisi funzionano. Puoi chiudere questo avviso."})
                       print("  >> notifica di prova inviata", flush=True)
+                  hist = load_hist()
                   rounds = max(1, int(os.environ.get("ROUNDS", "1") or 1))
                   for n in range(rounds):
                       start = time.time()
                       print(f"--- giro {n + 1} di {rounds} ---", flush=True)
                       rows = check_all(ctx)
                       notify(rows)
+                      update_hist(hist, rows)
+                      HIST.write_text(json.dumps(hist, ensure_ascii=False, indent=1), encoding="utf-8")
                       if n < rounds - 1:
                           time.sleep(max(0, 600 - (time.time() - start)))
                   b.close()
               now = datetime.now(ZoneInfo("Europe/Rome"))
-              (out / "index.html").write_text(render(rows, now), encoding="utf-8")
+              (out / "index.html").write_text(render(rows, now, hist), encoding="utf-8")
               (out / "status.json").write_text(json.dumps({"checked": now.isoformat(timespec="minutes"), "items": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
 
           
           if __name__ == "__main__":
               main()
           PY
+          cp hist/history.json history.json 2>/dev/null || true
           python monitor.py
+
+      - name: Save history
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f history.json ] || exit 0
+          mkdir -p hist && cd hist
+          if [ ! -d .git ]; then git init -q && git checkout -q --orphan data; fi
+          cp ../history.json history.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git commit -qm "Aggiornamento storico" || exit 0
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:data
 
       - uses: actions/upload-pages-artifact@v3
         with:
