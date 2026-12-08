@@ -1,0 +1,153 @@
+name: PS Direct veloce
+
+# Checks the two public PlayStation Direct console pages about once a minute
+# (the same pages a visitor opens) and sends the "Assigned" notification right away.
+
+on:
+  schedule:
+    - cron: "37 * * * *"   # GitHub starts it roughly hourly; each run loops for ~55 minutes and the next one queues behind it
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: psdirect
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Watch PlayStation Direct
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MINUTES: "55"
+        run: |
+          cat > fast.py <<'PY'
+          import json, os, re, time, urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from playwright.sync_api import sync_playwright
+
+          # Same URLs as the main checker, so its notifications and these are one and the same
+          PAGES = [
+              ("PlayStation Direct", "PS5 1TB con lettore (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-console-1-tb"),
+              ("PlayStation Direct", "PS5 Digital 825GB (Slim)", "https://direct.playstation.com/it-it/buy-consoles/playstation5-digital-edition-console-825-gb"),
+          ]
+          TITLE = "PS5 disponibile:"
+          BUY = re.compile(r"^\s*(aggiungi al carrello|acquista ora|compra ora|accedi per acquistare)\s*$", re.I)
+          SOLD = re.compile(r"(scorte attualmente esaurite|al momento non disponibile|non disponibile|esaurit[oa])", re.I)
+
+
+          def gh(method, path, data=None):
+              tok, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}", method=method,
+                                           data=json.dumps(data).encode() if data is not None else None,
+                                           headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                                                    "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else None
+
+
+          def visible_any(loc):
+              try:
+                  n = min(loc.count(), 15)
+              except Exception:
+                  return []
+              out = []
+              for i in range(n):
+                  try:
+                      if loc.nth(i).is_visible():
+                          out.append(loc.nth(i))
+                  except Exception:
+                      pass
+              return out
+
+
+          def status(page, url):
+              """Returns 'ok', 'queue', 'out' or None (page didn't load / unclear)."""
+              try:
+                  r = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                  page.wait_for_timeout(3000)
+              except Exception:
+                  return None
+              if re.search(r"queue-it\.net|queue\.", page.url, re.I):
+                  return "queue"
+              if r is None or r.status >= 400:
+                  return None
+              sold = bool(visible_any(page.get_by_text(SOLD)))
+              btn = False
+              for el in visible_any(page.locator("button, a[role=button]").filter(has_text=BUY)):
+                  try:
+                      if el.is_enabled() and el.get_attribute("aria-disabled") != "true":
+                          btn = True
+                          break
+                  except Exception:
+                      pass
+              if btn and not sold:
+                  return "ok"
+              if sold:
+                  return "out"
+              return None
+
+
+          def open_issues():
+              res = {}
+              for i in gh("GET", "/issues?state=open&per_page=100") or []:
+                  if "pull_request" not in i and i.get("title", "").startswith(TITLE) and i.get("body"):
+                      res[i["body"].splitlines()[0].strip()] = i
+              return res
+
+
+          def main():
+              end = time.time() + int(os.environ.get("MINUTES", "55")) * 60
+              with sync_playwright() as pw:
+                  try:
+                      b = pw.chromium.launch(channel="chrome", headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  except Exception:
+                      b = pw.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+                  ctx = b.new_context(locale="it-IT", timezone_id="Europe/Rome", viewport={"width": 1366, "height": 900},
+                                      user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                  page = ctx.new_page()
+                  while time.time() < end:
+                      start = time.time()
+                      now = datetime.now(ZoneInfo("Europe/Rome"))
+                      results = [(shop, name, url, status(page, url)) for shop, name, url in PAGES]
+                      print(now.strftime("%H:%M:%S"), " | ".join(f"{n}: {s or '?'}" for _, n, _, s in results), flush=True)
+                      if any(s in ("ok", "queue", "out") for *_, s in results):
+                          try:
+                              issues = open_issues()
+                              for shop, name, url, s in results:
+                                  if s in ("ok", "queue") and url not in issues:
+                                      label = "Disponibile" if s == "ok" else "Coda virtuale aperta"
+                                      gh("POST", "/issues", {"assignees": [os.environ.get("GITHUB_REPOSITORY_OWNER", "")],
+                                                             "title": f"{TITLE} {shop} – {name}",
+                                                             "body": f"{url}\n\n**{label}**\nVisto il {now.strftime('%d/%m alle %H:%M:%S')} (controllo veloce).\n\nTocca il link qui sopra per comprarla: su PlayStation Direct finisce in pochi minuti."})
+                                      print(f"  >> NOTIFICA inviata: {name}", flush=True)
+                                  elif s == "out" and url in issues:
+                                      n = issues[url]["number"]
+                                      gh("POST", f"/issues/{n}/comments", {"body": "Di nuovo esaurita."})
+                                      gh("PATCH", f"/issues/{n}", {"state": "closed"})
+                          except Exception as e:
+                              print("  !! notifica non riuscita:", type(e).__name__, e, flush=True)
+                      time.sleep(max(5, 60 - (time.time() - start)))
+                  b.close()
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python fast.py
