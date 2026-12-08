@@ -228,6 +228,10 @@ jobs:
                       pass
                   page.wait_for_timeout(2500)
                   res = detect(page, r.status if r else None, shop)
+                  # shop redirected the console page to a different page (e.g. a bundle): don't trust it
+                  if res[0] in (OK, QUEUE) and shop != "PlayStation Direct" and \
+                          url.split("?")[0].rstrip("/").rsplit("/", 1)[-1] not in page.url:
+                      res = (UNK, "La pagina ora porta a un'altra offerta (es. bundle): controlla a mano", res[2])
                   try:
                       print(f"    debug: status={r.status if r else None} url={page.url} title={page.title()[:120]!r}", flush=True)
                       if res[0] in (OK, UNK):
