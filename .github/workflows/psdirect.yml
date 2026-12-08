@@ -7,6 +7,10 @@ on:
   schedule:
     - cron: "37 * * * *"   # GitHub starts it roughly hourly; each run loops for ~55 minutes and the next one queues behind it
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Per quanti minuti controllare"
+        default: "55"
 
 permissions:
   contents: read
@@ -33,7 +37,7 @@ jobs:
       - name: Watch PlayStation Direct
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          MINUTES: "55"
+          MINUTES: ${{ inputs.minutes || '55' }}
         run: |
           cat > fast.py <<'PY'
           import json, os, re, time, urllib.request
